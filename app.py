@@ -1,24 +1,38 @@
-from fastapi import FastAPI, Request
-import torch
-import numpy as np
+from fastapi import FastAPI, UploadFile, File
+from ultralytics import YOLO
+import shutil
+import uuid
+import os
 
 app = FastAPI()
 
-# Load model
-model = torch.load("ripcurrent_model.pt", map_location=torch.device("cpu"))
-model.eval()
+# Load YOLO model
+model = YOLO("ripcurrent_model.pt")
 
 @app.post("/predict")
-async def predict(request: Request):
-    data = await request.json()
-    features = np.array(data.get("features", []), dtype=np.float32).reshape(1, -1)
-    features_tensor = torch.tensor(features)
-    with torch.no_grad():
-        pred = model(features_tensor).numpy()
-    return {"alert_type": "rip_current", "severity": float(pred[0][0])}
+async def predict(file: UploadFile = File(...)):
+    # Save uploaded file temporarily
+    temp_filename = f"temp_{uuid.uuid4()}.jpg"
+    with open(temp_filename, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    # Run YOLO prediction
+    results = model.predict(source=temp_filename)
+
+    # Cleanup temp file
+    os.remove(temp_filename)
+
+    # Extract results (example: bounding boxes + confidence)
+    output = []
+    for r in results:
+        for box in r.boxes:
+            cls = int(box.cls[0].item())  # class index
+            conf = float(box.conf[0].item())  # confidence
+            output.append({"class": model.names[cls], "confidence": conf})
+
+    return {"alert_type": "rip_current", "detections": output}
 
 # Health check endpoint
 @app.get("/health")
 async def health():
     return {"status": "ok"}
-
